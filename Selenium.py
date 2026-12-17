@@ -4,12 +4,14 @@ from selenium import webdriver
 from selenium.webdriver.common.by import By
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.chrome.service import Service
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
 import chromedriver_autoinstaller
 
 import time
 import os
-from os.path import exists
 import shutil
+import tempfile
 
 # The following 3 lines are for ubuntu only. If windows, please comments then to work well..
 from pyvirtualdisplay import Display
@@ -18,7 +20,8 @@ display.start()
 
 chromedriver_autoinstaller.install()
 
-downloadDir = os.path.abspath(".") + os.sep
+repoDir = os.path.abspath(".")
+downloadDir = tempfile.mkdtemp(prefix="twse_auction_")
 
 preferences = {
     "download.default_directory": downloadDir,
@@ -36,47 +39,59 @@ chrome_options.add_argument("--no-sandbox")
 
 driver = webdriver.Chrome(options=chrome_options)
 try:
-    driver.execute_cdp_cmd("Page.setDownloadBehavior", {
-        "behavior": "allow",
-        "downloadPath": downloadDir
-    })
-except Exception as e:
-    print(f"CDP setDownloadBehavior warning: {e}")
+    try:
+        driver.execute_cdp_cmd("Page.setDownloadBehavior", {
+            "behavior": "allow",
+            "downloadPath": downloadDir
+        })
+    except Exception as e:
+        print(f"CDP setDownloadBehavior warning: {e}")
 
-def wait_for_download(before_set, timeout=30):
-    start = time.time()
-    while time.time() - start < timeout:
+    def wait_for_download(target_dir, timeout=45):
+        start = time.time()
+        while time.time() - start < timeout:
+            time.sleep(1)
+            entries = os.listdir(target_dir)
+            in_progress = [f for f in entries if f.endswith(('.crdownload', '.tmp', '.part'))]
+            ready = [
+                f for f in entries
+                if f.lower().endswith('.csv')
+                and not f.endswith(('.crdownload', '.tmp', '.part'))
+                and os.path.getsize(os.path.join(target_dir, f)) > 0
+            ]
+            if ready and not in_progress:
+                return ready[0]
+        return None
+
+    driver.get('https://www.twse.com.tw/zh/announcement/auction.html')
+    element = WebDriverWait(driver, 20).until(
+        EC.element_to_be_clickable((By.CLASS_NAME, "csv"))
+    )
+    time.sleep(2)
+
+    DownloadedFilename = None
+    for attempt in range(1, 3):
+        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", element)
         time.sleep(1)
-        after_set = set(os.listdir(downloadDir))
-        new_files = [f for f in (after_set - before_set) if not f.endswith('.crdownload') and not f.endswith('.tmp')]
-        if new_files:
-            return new_files[0]
-    # Fallback to newest csv
-    csvs = [f for f in os.listdir(downloadDir) if f.endswith('.csv')]
-    if csvs:
-        csvs.sort(key=lambda x: os.path.getmtime(os.path.join(downloadDir, x)), reverse=True)
-        return csvs[0]
-    return "auction.csv"
+        driver.execute_script("arguments[0].click();", element)
+        DownloadedFilename = wait_for_download(downloadDir, timeout=30)
+        if DownloadedFilename:
+            break
+        print(f"Attempt {attempt}: CSV download timed out, retrying...")
+        time.sleep(2)
 
-before_files = set(os.listdir(downloadDir))
-driver.get('https://www.twse.com.tw/zh/announcement/auction.html')
-time.sleep(2)
-element = driver.find_element(by=By.CLASS_NAME, value="csv")
-driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", element)
-time.sleep(1)
-driver.execute_script("arguments[0].click();", element)
+    if not DownloadedFilename:
+        raise RuntimeError(
+            f"Failed to download TWSE auction CSV into isolated directory {downloadDir}"
+        )
 
-DownloadedFilename = wait_for_download(before_files)
-print(f"DownloadedFilename: {DownloadedFilename}")
-
-if DownloadedFilename and DownloadedFilename != "auction.csv":
-    shutil.copy(DownloadedFilename, "auction.csv")
+    downloaded_path = os.path.join(downloadDir, DownloadedFilename)
+    dest_path = os.path.join(repoDir, "auction.csv")
+    print(f"DownloadedFilename: {DownloadedFilename}")
+    shutil.copy(downloaded_path, dest_path)
     print(f"File '{DownloadedFilename}' copied to 'auction.csv'.")
-    if os.path.exists(DownloadedFilename) and DownloadedFilename != "auction.csv":
-        try:
-            os.remove(DownloadedFilename)
-        except Exception:
-            pass
-
-print("Download completed...", os.path.join(downloadDir, 'auction.csv'))
-driver.quit()
+    print("Download completed...", dest_path)
+finally:
+    driver.quit()
+    display.stop()
+    shutil.rmtree(downloadDir, ignore_errors=True)
