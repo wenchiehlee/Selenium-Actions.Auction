@@ -3,8 +3,9 @@
 import sys
 
 def read_file(name, encoding='Big5'):
+    codec = 'cp950' if encoding.lower() == 'big5' else encoding
     try:
-        with open(name, 'r', encoding=encoding) as file:
+        with open(name, 'r', encoding=codec, errors='replace') as file:
             content = file.read()
             print(content)
     except FileNotFoundError:
